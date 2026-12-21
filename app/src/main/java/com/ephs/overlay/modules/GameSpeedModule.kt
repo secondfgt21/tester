@@ -2,10 +2,12 @@ package com.ephs.overlay.modules
 
 import com.ephs.overlay.bridge.BridgeOperationResult
 import com.ephs.overlay.bridge.TargetBridge
+import com.ephs.overlay.bridge.TargetCompatibilityReport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import kotlin.math.abs
 
 enum class SpeedPreset(
     val label: String,
@@ -29,7 +31,7 @@ data class GameSpeedState(
         get() = when {
             !available -> "Unavailable"
             activeMultiplier == null -> "Not set"
-            activeMultiplier == 1.0f -> "1x (Normal)"
+            abs(activeMultiplier - 1.0f) < 0.01f -> "1x (Normal)"
             else -> String.format(Locale.US, "%.2gx", activeMultiplier)
         }
 }
@@ -43,43 +45,21 @@ class GameSpeedModule(
 
     fun initialize() {
         synchronized(lock) {
-            if (_state.value.initialized) {
-                refreshCompatibility()
-                return
-            }
-            val report = targetBridge.inspectCompatibility()
-            val maxMult = if (report.supportsGameSpeed) {
-                targetBridge.getMaxStableSpeedMultiplier()?.takeIf { it.isFinite() && it >= 1.0f }
-            } else {
-                null
-            }
-            _state.value = GameSpeedState(
-                initialized = true,
-                available = report.supportsGameSpeed,
-                activePreset = if (report.supportsGameSpeed) SpeedPreset.NORMAL_1X else null,
-                activeMultiplier = if (report.supportsGameSpeed) 1.0f else null,
-                supportedMaxMultiplier = maxMult,
-                statusMessage = if (report.supportsGameSpeed) {
-                    "Ready (1x Normal)"
-                } else {
-                    "Unavailable: ${report.statusDetail}"
-                }
-            )
+            applyCompatibilityReport(targetBridge.inspectCompatibility())
         }
     }
 
     fun refreshCompatibility() {
         synchronized(lock) {
-            val current = _state.value
-            val report = targetBridge.inspectCompatibility()
+            applyCompatibilityReport(targetBridge.inspectCompatibility())
+        }
+    }
+
+    fun applyCompatibilityReport(report: TargetCompatibilityReport) {
+        synchronized(lock) {
             val available = report.supportsGameSpeed
-            val maxMult = if (available) {
-                targetBridge.getMaxStableSpeedMultiplier()?.takeIf { it.isFinite() && it >= 1.0f }
-            } else {
-                null
-            }
-            _state.value = if (!available) {
-                GameSpeedState(
+            if (!available) {
+                _state.value = GameSpeedState(
                     initialized = true,
                     available = false,
                     activePreset = null,
@@ -87,16 +67,29 @@ class GameSpeedModule(
                     supportedMaxMultiplier = null,
                     statusMessage = "Unavailable: ${report.statusDetail}"
                 )
-            } else {
-                current.copy(
-                    initialized = true,
-                    available = true,
-                    activePreset = current.activePreset ?: SpeedPreset.NORMAL_1X,
-                    activeMultiplier = current.activeMultiplier ?: 1.0f,
-                    supportedMaxMultiplier = maxMult,
-                    statusMessage = current.statusMessage.ifBlank { "Ready (1x Normal)" }
-                )
+                return
             }
+
+            val maxMult = (report.supportedMaxSpeedMultiplier ?: targetBridge.getMaxStableSpeedMultiplier())
+                ?.takeIf { it.isFinite() && it >= 1.0f }
+            val currentMult = report.currentSpeedMultiplier
+                ?.takeIf { it.isFinite() && it >= 1.0f }
+                ?: _state.value.activeMultiplier
+                ?: 1.0f
+            val matchedPreset = matchPresetForMultiplier(currentMult, maxMult)
+
+            _state.value = GameSpeedState(
+                initialized = true,
+                available = true,
+                activePreset = matchedPreset,
+                activeMultiplier = currentMult,
+                supportedMaxMultiplier = maxMult,
+                statusMessage = if (abs(currentMult - 1.0f) < 0.01f) {
+                    "Ready (1x Normal)"
+                } else {
+                    "Active: ${String.format(Locale.US, "%.2gx", currentMult)}"
+                }
+            )
         }
     }
 
@@ -107,14 +100,7 @@ class GameSpeedModule(
             }
             val report = targetBridge.inspectCompatibility()
             if (!report.supportsGameSpeed) {
-                _state.value = GameSpeedState(
-                    initialized = true,
-                    available = false,
-                    activePreset = null,
-                    activeMultiplier = null,
-                    supportedMaxMultiplier = null,
-                    statusMessage = "Unavailable: ${report.statusDetail}"
-                )
+                applyCompatibilityReport(report)
                 return ModuleActionResult.Unavailable(report.statusDetail)
             }
 
@@ -124,6 +110,7 @@ class GameSpeedModule(
 
             val resolvedMultiplier: Float = if (preset == SpeedPreset.MAXIMUM) {
                 val maxStable = targetBridge.getMaxStableSpeedMultiplier()
+                    ?: report.supportedMaxSpeedMultiplier
                 if (maxStable == null || !maxStable.isFinite() || maxStable < 1.0f) {
                     val reason = "Authorized test environment did not report a verified maximum stable speed."
                     _state.value = _state.value.copy(
@@ -145,17 +132,21 @@ class GameSpeedModule(
 
             return when (result) {
                 is BridgeOperationResult.Success -> {
-                    val maxMult = targetBridge.getMaxStableSpeedMultiplier()
+                    val confirmedMult = result.actualSpeedMultiplier
                         ?.takeIf { it.isFinite() && it >= 1.0f }
+                        ?: resolvedMultiplier
+                    val maxMult = (result.verifiedMaxSpeedMultiplier ?: targetBridge.getMaxStableSpeedMultiplier())
+                        ?.takeIf { it.isFinite() && it >= 1.0f }
+                    val confirmedPreset = matchPresetForMultiplier(confirmedMult, maxMult) ?: preset
                     _state.value = _state.value.copy(
                         available = true,
-                        activePreset = preset,
-                        activeMultiplier = resolvedMultiplier,
+                        activePreset = confirmedPreset,
+                        activeMultiplier = confirmedMult,
                         supportedMaxMultiplier = maxMult,
-                        statusMessage = if (preset == SpeedPreset.NORMAL_1X) {
+                        statusMessage = if (abs(confirmedMult - 1.0f) < 0.01f) {
                             "Normal speed restored (1x)"
                         } else {
-                            "Active: ${preset.label} (${String.format(Locale.US, "%.2gx", resolvedMultiplier)})"
+                            "Active: ${confirmedPreset.label} (${String.format(Locale.US, "%.2gx", confirmedMult)})"
                         }
                     )
                     ModuleActionResult.Applied(result.detail)
@@ -193,6 +184,16 @@ class GameSpeedModule(
                 supportedMaxMultiplier = null,
                 statusMessage = "Stopped"
             )
+        }
+    }
+
+    private fun matchPresetForMultiplier(multiplier: Float, maxStable: Float?): SpeedPreset? {
+        return when {
+            abs(multiplier - 1.0f) < 0.01f -> SpeedPreset.NORMAL_1X
+            abs(multiplier - 2.0f) < 0.01f -> SpeedPreset.DOUBLE_2X
+            abs(multiplier - 4.0f) < 0.01f -> SpeedPreset.QUADRUPLE_4X
+            maxStable != null && abs(multiplier - maxStable) < 0.01f -> SpeedPreset.MAXIMUM
+            else -> null
         }
     }
 }

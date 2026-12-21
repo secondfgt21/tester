@@ -1,7 +1,7 @@
 package com.ephs.overlay.menu
 
 import android.content.Context
-import com.ephs.overlay.bridge.DefaultTargetBridge
+import com.ephs.overlay.bridge.IpcTargetBridge
 import com.ephs.overlay.bridge.TargetBridge
 import com.ephs.overlay.bridge.TargetCompatibilityReport
 import com.ephs.overlay.modules.GameSpeedModule
@@ -10,9 +10,12 @@ import com.ephs.overlay.modules.ModuleActionResult
 import com.ephs.overlay.modules.OneHitDamageModule
 import com.ephs.overlay.modules.OneHitDamageState
 import com.ephs.overlay.modules.SpeedPreset
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class ModMenuRegistry(
     private val targetBridge: TargetBridge
@@ -20,36 +23,36 @@ class ModMenuRegistry(
     val oneHitDamageModule = OneHitDamageModule(targetBridge)
     val gameSpeedModule = GameSpeedModule(targetBridge)
 
-    private val _compatibility = MutableStateFlow(targetBridge.inspectCompatibility())
-    val compatibility: StateFlow<TargetCompatibilityReport> = _compatibility.asStateFlow()
-
+    val compatibility: StateFlow<TargetCompatibilityReport> = targetBridge.compatibilityState
     val oneHitState: StateFlow<OneHitDamageState> = oneHitDamageModule.state
     val gameSpeedState: StateFlow<GameSpeedState> = gameSpeedModule.state
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var collectorJob: Job? = null
+
     fun initialize() {
-        _compatibility.value = targetBridge.inspectCompatibility()
-        oneHitDamageModule.initialize()
-        gameSpeedModule.initialize()
+        startCollectingBridgeState()
+        targetBridge.connect()
+        val report = targetBridge.inspectCompatibility()
+        oneHitDamageModule.applyCompatibilityReport(report)
+        gameSpeedModule.applyCompatibilityReport(report)
     }
 
     fun refreshCompatibility(): TargetCompatibilityReport {
+        startCollectingBridgeState()
+        targetBridge.connect()
         val report = targetBridge.inspectCompatibility()
-        _compatibility.value = report
-        oneHitDamageModule.refreshCompatibility()
-        gameSpeedModule.refreshCompatibility()
+        oneHitDamageModule.applyCompatibilityReport(report)
+        gameSpeedModule.applyCompatibilityReport(report)
         return report
     }
 
     fun setOneHitDamage(enabled: Boolean): ModuleActionResult {
-        val result = oneHitDamageModule.setEnabled(enabled)
-        _compatibility.value = targetBridge.inspectCompatibility()
-        return result
+        return oneHitDamageModule.setEnabled(enabled)
     }
 
     fun selectSpeedPreset(preset: SpeedPreset): ModuleActionResult {
-        val result = gameSpeedModule.selectPreset(preset)
-        _compatibility.value = targetBridge.inspectCompatibility()
-        return result
+        return gameSpeedModule.selectPreset(preset)
     }
 
     fun menuItems(): List<ModMenuItem> {
@@ -83,8 +86,22 @@ class ModMenuRegistry(
     }
 
     fun shutdown() {
+        // Restore gameplay modifiers while the IPC bridge is still connected, then unbind.
         oneHitDamageModule.shutdown()
         gameSpeedModule.shutdown()
+        collectorJob?.cancel()
+        collectorJob = null
+        targetBridge.disconnect()
+    }
+
+    private fun startCollectingBridgeState() {
+        if (collectorJob?.isActive == true) return
+        collectorJob = scope.launch {
+            targetBridge.compatibilityState.collect { report ->
+                oneHitDamageModule.applyCompatibilityReport(report)
+                gameSpeedModule.applyCompatibilityReport(report)
+            }
+        }
     }
 
     companion object {
@@ -93,7 +110,7 @@ class ModMenuRegistry(
 
         fun getInstance(context: Context): ModMenuRegistry {
             return instance ?: synchronized(this) {
-                instance ?: ModMenuRegistry(DefaultTargetBridge(context.applicationContext)).also {
+                instance ?: ModMenuRegistry(IpcTargetBridge(context.applicationContext)).also {
                     instance = it
                 }
             }

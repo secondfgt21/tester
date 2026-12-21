@@ -76,8 +76,19 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                OverlayStateStore.state.collect { state ->
-                    renderState(state)
+                launch {
+                    OverlayStateStore.state.collect { state ->
+                        renderState(state)
+                    }
+                }
+                launch {
+                    registry.compatibility.collect { refreshDashboard() }
+                }
+                launch {
+                    registry.oneHitState.collect { refreshDashboard() }
+                }
+                launch {
+                    registry.gameSpeedState.collect { refreshDashboard() }
                 }
             }
         }

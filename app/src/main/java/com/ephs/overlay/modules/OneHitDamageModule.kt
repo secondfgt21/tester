@@ -2,6 +2,7 @@ package com.ephs.overlay.modules
 
 import com.ephs.overlay.bridge.BridgeOperationResult
 import com.ephs.overlay.bridge.TargetBridge
+import com.ephs.overlay.bridge.TargetCompatibilityReport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,37 +29,27 @@ class OneHitDamageModule(
 
     fun initialize() {
         synchronized(lock) {
-            if (_state.value.initialized) {
-                refreshCompatibility()
-                return
-            }
-            val report = targetBridge.inspectCompatibility()
-            _state.value = OneHitDamageState(
-                initialized = true,
-                available = report.supportsOneHitDamage,
-                enabled = false,
-                statusMessage = if (report.supportsOneHitDamage) {
-                    "Ready (OFF)"
-                } else {
-                    "Unavailable: ${report.statusDetail}"
-                }
-            )
+            applyCompatibilityReport(targetBridge.inspectCompatibility())
         }
     }
 
     fun refreshCompatibility() {
         synchronized(lock) {
-            val current = _state.value
-            val report = targetBridge.inspectCompatibility()
-            val stillAvailable = report.supportsOneHitDamage
-            val nextEnabled = if (stillAvailable) current.enabled else false
-            _state.value = current.copy(
+            applyCompatibilityReport(targetBridge.inspectCompatibility())
+        }
+    }
+
+    fun applyCompatibilityReport(report: TargetCompatibilityReport) {
+        synchronized(lock) {
+            val available = report.supportsOneHitDamage
+            val remoteEnabled = if (available) report.currentOneHitEnabled else false
+            _state.value = OneHitDamageState(
                 initialized = true,
-                available = stillAvailable,
-                enabled = nextEnabled,
+                available = available,
+                enabled = remoteEnabled,
                 statusMessage = when {
-                    !stillAvailable -> "Unavailable: ${report.statusDetail}"
-                    nextEnabled -> "Active (One Hit Damage ON)"
+                    !available -> "Unavailable: ${report.statusDetail}"
+                    remoteEnabled -> "Active (One Hit Damage ON)"
                     else -> "Ready (OFF)"
                 }
             )
@@ -82,10 +73,11 @@ class OneHitDamageModule(
 
             return when (val result = targetBridge.setOneHitDamage(enable)) {
                 is BridgeOperationResult.Success -> {
+                    val confirmed = result.actualOneHitEnabled ?: enable
                     _state.value = _state.value.copy(
                         available = true,
-                        enabled = enable,
-                        statusMessage = if (enable) "Active (${result.detail})" else "Ready (OFF)"
+                        enabled = confirmed,
+                        statusMessage = if (confirmed) "Active (${result.detail})" else "Ready (OFF)"
                     )
                     ModuleActionResult.Applied(result.detail)
                 }

@@ -21,10 +21,15 @@ import com.ephs.overlay.modules.SpeedPreset
 import com.ephs.overlay.storage.OverlayStateStore
 import com.ephs.overlay.storage.SettingsRepository
 import com.ephs.overlay.utils.DeviceCompatibility
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class OverlayController(
     private val context: Context,
     private val registry: ModMenuRegistry,
+    private val serviceScope: CoroutineScope,
     private val onRequestStop: () -> Unit,
     private val onRequestRestart: () -> Unit
 ) {
@@ -128,27 +133,39 @@ class OverlayController(
                 }
 
                 override fun onRefreshCompatibility() {
-                    registry.refreshCompatibility()
-                    menuView?.showFeedback("Compatibility status refreshed.")
-                    renderCurrentState()
+                    serviceScope.launch {
+                        withContext(Dispatchers.IO) { registry.refreshCompatibility() }
+                        menuView?.showFeedback("Compatibility & bridge status refreshed.")
+                        renderCurrentState()
+                    }
                 }
 
                 override fun onToggleOneHitDamage(enabled: Boolean) {
-                    when (val result = registry.setOneHitDamage(enabled)) {
-                        is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
-                        is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
-                        is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                    serviceScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            registry.setOneHitDamage(enabled)
+                        }
+                        when (result) {
+                            is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
+                            is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
+                            is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                        }
+                        renderCurrentState()
                     }
-                    renderCurrentState()
                 }
 
                 override fun onSelectSpeedPreset(preset: SpeedPreset) {
-                    when (val result = registry.selectSpeedPreset(preset)) {
-                        is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
-                        is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
-                        is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                    serviceScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            registry.selectSpeedPreset(preset)
+                        }
+                        when (result) {
+                            is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
+                            is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
+                            is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                        }
+                        renderCurrentState()
                     }
-                    renderCurrentState()
                 }
 
                 override fun onToggleBubbleVisible(visible: Boolean) {

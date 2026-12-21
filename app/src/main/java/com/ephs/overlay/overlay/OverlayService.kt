@@ -95,6 +95,17 @@ class OverlayService : Service() {
                     controller?.applySettingsUpdate(settings)
                 }
         }
+
+        // React immediately when the authorized bridge connects, disconnects, or updates state.
+        serviceScope.launch {
+            registry.compatibility.collect { controller?.renderCurrentState() }
+        }
+        serviceScope.launch {
+            registry.oneHitState.collect { controller?.renderCurrentState() }
+        }
+        serviceScope.launch {
+            registry.gameSpeedState.collect { controller?.renderCurrentState() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -174,6 +185,7 @@ class OverlayService : Service() {
         val ctrl = OverlayController(
             context = this,
             registry = registry,
+            serviceScope = serviceScope,
             onRequestStop = { stopOverlay(error = null) },
             onRequestRestart = {
                 val restartIntent = Intent(this, OverlayService::class.java).apply {

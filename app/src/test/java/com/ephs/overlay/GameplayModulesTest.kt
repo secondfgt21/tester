@@ -9,6 +9,9 @@ import com.ephs.overlay.menu.FeatureAvailability
 import com.ephs.overlay.menu.ModMenuRegistry
 import com.ephs.overlay.modules.ModuleActionResult
 import com.ephs.overlay.modules.SpeedPreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,13 +23,79 @@ class GameplayModulesTest {
     private class FakeTargetBridge(
         var supportsOneHit: Boolean = false,
         var supportsSpeed: Boolean = false,
-        var verifiedMaxSpeed: Float? = null
+        var verifiedMaxSpeed: Float? = null,
+        var clampSpeedCap: Float? = null
     ) : TargetBridge {
         var oneHitCalls = mutableListOf<Boolean>()
         var speedCalls = mutableListOf<Float>()
         var resetSpeedCount = 0
+        var connectCount = 0
+        var disconnectCount = 0
+        var currentOneHit = false
+        var currentSpeed = 1.0f
+
+        private val _compatibilityState = MutableStateFlow(buildReport())
+        override val compatibilityState: StateFlow<TargetCompatibilityReport> =
+            _compatibilityState.asStateFlow()
+
+        override fun connect() {
+            connectCount++
+            _compatibilityState.value = buildReport()
+        }
+
+        override fun disconnect() {
+            disconnectCount++
+            supportsOneHit = false
+            supportsSpeed = false
+            verifiedMaxSpeed = null
+            _compatibilityState.value = buildReport()
+        }
 
         override fun inspectCompatibility(): TargetCompatibilityReport {
+            val report = buildReport()
+            _compatibilityState.value = report
+            return report
+        }
+
+        override fun setOneHitDamage(enabled: Boolean): BridgeOperationResult {
+            if (!supportsOneHit) return BridgeOperationResult.Unavailable("No authorized bridge")
+            oneHitCalls.add(enabled)
+            currentOneHit = enabled
+            _compatibilityState.value = buildReport()
+            return BridgeOperationResult.Success(
+                detail = if (enabled) "enabled" else "disabled",
+                actualOneHitEnabled = currentOneHit
+            )
+        }
+
+        override fun setGameSpeed(multiplier: Float): BridgeOperationResult {
+            if (!supportsSpeed) return BridgeOperationResult.Unavailable("No authorized bridge")
+            val applied = clampSpeedCap?.let { multiplier.coerceAtMost(it) } ?: multiplier
+            speedCalls.add(applied)
+            currentSpeed = applied
+            _compatibilityState.value = buildReport()
+            return BridgeOperationResult.Success(
+                detail = "${applied}x",
+                actualSpeedMultiplier = applied,
+                verifiedMaxSpeedMultiplier = verifiedMaxSpeed
+            )
+        }
+
+        override fun resetGameSpeed(): BridgeOperationResult {
+            if (!supportsSpeed) return BridgeOperationResult.Unavailable("No authorized bridge")
+            resetSpeedCount++
+            currentSpeed = 1.0f
+            _compatibilityState.value = buildReport()
+            return BridgeOperationResult.Success(
+                detail = "1x",
+                actualSpeedMultiplier = 1.0f,
+                verifiedMaxSpeedMultiplier = verifiedMaxSpeed
+            )
+        }
+
+        override fun getMaxStableSpeedMultiplier(): Float? = verifiedMaxSpeed
+
+        private fun buildReport(): TargetCompatibilityReport {
             val connected = supportsOneHit || supportsSpeed
             return TargetCompatibilityReport(
                 targetGameName = GameCompatibility.TARGET_GAME_NAME,
@@ -42,30 +111,13 @@ class GameplayModulesTest {
                 supportsOneHitDamage = supportsOneHit,
                 supportsGameSpeed = supportsSpeed,
                 supportedMaxSpeedMultiplier = verifiedMaxSpeed,
+                currentOneHitEnabled = currentOneHit,
+                currentSpeedMultiplier = if (supportsSpeed) currentSpeed else null,
+                connectedBuildTag = if (connected) "offline-test-1" else null,
                 statusDetail = if (connected) "Authorized test harness connected" else "No authorized bridge",
                 requiredTestInterface = GameCompatibility.REQUIRED_INTERFACE_SPEC
             )
         }
-
-        override fun setOneHitDamage(enabled: Boolean): BridgeOperationResult {
-            if (!supportsOneHit) return BridgeOperationResult.Unavailable("No authorized bridge")
-            oneHitCalls.add(enabled)
-            return BridgeOperationResult.Success(if (enabled) "enabled" else "disabled")
-        }
-
-        override fun setGameSpeed(multiplier: Float): BridgeOperationResult {
-            if (!supportsSpeed) return BridgeOperationResult.Unavailable("No authorized bridge")
-            speedCalls.add(multiplier)
-            return BridgeOperationResult.Success("${multiplier}x")
-        }
-
-        override fun resetGameSpeed(): BridgeOperationResult {
-            if (!supportsSpeed) return BridgeOperationResult.Unavailable("No authorized bridge")
-            resetSpeedCount++
-            return BridgeOperationResult.Success("1x")
-        }
-
-        override fun getMaxStableSpeedMultiplier(): Float? = verifiedMaxSpeed
     }
 
     @Test
@@ -86,6 +138,7 @@ class GameplayModulesTest {
 
         val items = registry.menuItems()
         assertTrue(items.all { it.availability == FeatureAvailability.UNAVAILABLE })
+        registry.shutdown()
     }
 
     @Test
@@ -101,6 +154,7 @@ class GameplayModulesTest {
 
         registry.shutdown()
         assertEquals(listOf(true, false), bridge.oneHitCalls)
+        assertEquals(1, bridge.disconnectCount)
         assertFalse(registry.oneHitState.value.enabled)
     }
 
@@ -133,10 +187,29 @@ class GameplayModulesTest {
         assertEquals(SpeedPreset.NORMAL_1X, registry.gameSpeedState.value.activePreset)
         assertEquals(1, bridge.resetSpeedCount)
 
-        // Activate 4x and verify shutdown restores 1x
+        // Activate 4x and verify shutdown restores 1x before disconnecting
         registry.selectSpeedPreset(SpeedPreset.QUADRUPLE_4X)
         registry.shutdown()
         assertEquals(2, bridge.resetSpeedCount)
+        assertEquals(1, bridge.disconnectCount)
+    }
+
+    @Test
+    fun authorizedBridge_displaysActualConfirmedSpeedWhenTargetClamps() {
+        val bridge = FakeTargetBridge(
+            supportsOneHit = false,
+            supportsSpeed = true,
+            verifiedMaxSpeed = 3.0f,
+            clampSpeedCap = 3.0f
+        )
+        val registry = ModMenuRegistry(bridge)
+        registry.initialize()
+
+        val result = registry.selectSpeedPreset(SpeedPreset.QUADRUPLE_4X)
+        assertTrue(result is ModuleActionResult.Applied)
+        assertEquals(3.0f, registry.gameSpeedState.value.activeMultiplier)
+        assertEquals(SpeedPreset.MAXIMUM, registry.gameSpeedState.value.activePreset)
+        registry.shutdown()
     }
 
     @Test
@@ -152,5 +225,6 @@ class GameplayModulesTest {
         val result = registry.selectSpeedPreset(SpeedPreset.MAXIMUM)
         assertTrue(result is ModuleActionResult.Unavailable)
         assertEquals(SpeedPreset.NORMAL_1X, registry.gameSpeedState.value.activePreset)
+        registry.shutdown()
     }
 }

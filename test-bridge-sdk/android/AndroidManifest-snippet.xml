@@ -1,0 +1,8 @@
+<!-- Add inside <application> ONLY in authorized offline/debug builds of Oopsie Croco -->
+<service
+    android:name="com.oopsie.croco.ephsbridge.EphsTestBridgeService"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="com.oopsie.croco.challenge.leisure.battle.game.action.EPHS_TEST_BRIDGE" />
+    </intent-filter>
+</service>
