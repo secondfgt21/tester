@@ -8,30 +8,45 @@
 
     <queries>
         <package android:name="com.oopsie.croco.challenge.leisure.battle.game" />
+        <intent>
+            <action android:name="com.oopsie.croco.challenge.leisure.battle.game.action.EPHS_TEST_BRIDGE" />
+        </intent>
+        <intent>
+            <action android:name="miui.intent.action.APP_PERM_EDITOR" />
+        </intent>
     </queries>
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_launcher_ephs"
+        android:roundIcon="@drawable/ic_launcher_ephs"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.DayNight.DarkActionBar">
+        android:theme="@style/Theme.EphsModMenu">
 
         <activity
-            android:name=".MainActivity"
-            android:exported="true">
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:parentActivityName=".ui.MainActivity" />
+
         <service
-            android:name=".OverlayService"
+            android:name=".overlay.OverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating diagnostic overlay window for non-invasive device checks" />
+                android:value="User-controlled floating mod menu overlay" />
         </service>
     </application>
 </manifest>

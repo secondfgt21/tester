@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ephs-overlay"
+rootProject.name = "ephs-mod-menu"
 include(":app")

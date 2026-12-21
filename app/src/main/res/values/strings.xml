@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">EPHS Overlay</string>
+    <string name="app_name">EPHS Mod Menu</string>
+    <string name="settings_title">EPHS Settings</string>
 </resources>
