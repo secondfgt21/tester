@@ -14,6 +14,9 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -39,6 +42,10 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         SettingsRepository.load(this)
         setContentView(buildContentView())
 
@@ -64,11 +71,27 @@ class SettingsActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#090E1A"))
             isFillViewport = true
+            clipToPadding = false
         }
 
+        val baseH = dp(18)
+        val baseV = dp(20)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(24), dp(18), dp(28))
+            setPadding(baseH, baseV, baseH, baseV)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            root.setPadding(
+                baseH + bars.left,
+                baseV + bars.top,
+                baseH + bars.right,
+                baseV + bars.bottom
+            )
+            insets
         }
 
         val backBtn = actionButton("← Back to Dashboard", "#1E293B") { finish() }

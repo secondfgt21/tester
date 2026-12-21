@@ -23,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 class OverlayService : Service() {
@@ -80,13 +82,18 @@ class OverlayService : Service() {
         registry = ModMenuRegistry.getInstance(this)
         registry.initialize()
 
-        // Always enter foreground promptly so Android 12+ never raises FGS timeout.
+        // Always enter foreground promptly so Android 12-16 never raises FGS timeout.
         startForegroundSpecialUse()
 
+        // Only react to appearance changes (ignoring bubble coordinate saves) so dragging
+        // the bubble or opacity slider does not cause redundant menu re-renders.
         serviceScope.launch {
-            SettingsRepository.settings.collect { settings ->
-                controller?.applySettingsUpdate(settings)
-            }
+            SettingsRepository.settings
+                .distinctUntilChangedBy { Triple(it.bubbleVisible, it.menuOpacity, it.menuSize) }
+                .drop(1)
+                .collect { settings ->
+                    controller?.applySettingsUpdate(settings)
+                }
         }
     }
 
@@ -110,7 +117,8 @@ class OverlayService : Service() {
                 controller?.detach()
                 controller = null
                 registry.refreshCompatibility()
-                val restoredExpanded = SettingsRepository.load(this).lastExpanded
+                val settings = SettingsRepository.load(this)
+                val restoredExpanded = settings.lastExpanded || !settings.bubbleVisible
                 if (!ensureOverlayAttached(restoreExpanded = restoredExpanded)) {
                     stopOverlay(error = "Unable to reattach floating overlay")
                 }
@@ -118,7 +126,12 @@ class OverlayService : Service() {
             }
             else -> {
                 startForegroundSpecialUse()
-                val restoredExpanded = SettingsRepository.load(this).lastExpanded
+                val settings = SettingsRepository.load(this)
+                // Prevent launching into an invisible state if both bubble and menu were hidden.
+                if (!settings.bubbleVisible && !settings.lastExpanded) {
+                    SettingsRepository.setBubbleVisible(this, true)
+                }
+                val restoredExpanded = SettingsRepository.settings.value.lastExpanded
                 if (!ensureOverlayAttached(restoreExpanded = restoredExpanded)) {
                     stopOverlay(error = "SYSTEM_ALERT_WINDOW permission missing or overlay attach failed")
                 }
@@ -130,6 +143,16 @@ class OverlayService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         controller?.reclampAndUpdate()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep the floating overlay active when the user switches away from the dashboard.
+        controller?.reclampAndUpdate()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopOverlay(error = "Foreground service stopped by system timeout")
     }
 
     private fun ensureOverlayAttached(restoreExpanded: Boolean): Boolean {

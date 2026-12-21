@@ -212,6 +212,20 @@ class OverlayController(
             renderCurrentState()
             root.post { reclampAndUpdate() }
             true
+        } catch (se: SecurityException) {
+            OverlayStateStore.recordError(
+                context,
+                "Overlay permission denied or revoked: ${se.message ?: "SecurityException"}"
+            )
+            detach()
+            false
+        } catch (bte: WindowManager.BadTokenException) {
+            OverlayStateStore.recordError(
+                context,
+                "Overlay window token rejected: ${bte.message ?: "BadTokenException"}"
+            )
+            detach()
+            false
         } catch (t: Throwable) {
             OverlayStateStore.recordError(context, t.message ?: t.javaClass.simpleName)
             detach()
@@ -245,7 +259,7 @@ class OverlayController(
 
     fun applySettingsUpdate(settings: ModMenuSettings) {
         applyAppearance(settings)
-        renderCurrentState()
+        menuView?.syncExternalSettings(settings)
         reclampAndUpdate()
     }
 
@@ -266,6 +280,7 @@ class OverlayController(
 
     fun reclampAndUpdate() {
         val root = rootView ?: return
+        if (!root.isAttachedToWindow) return
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         clampParams(root, params)
@@ -274,6 +289,7 @@ class OverlayController(
 
     private fun moveTo(x: Int, y: Int, persist: Boolean) {
         val root = rootView ?: return
+        if (!root.isAttachedToWindow) return
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         params.x = x

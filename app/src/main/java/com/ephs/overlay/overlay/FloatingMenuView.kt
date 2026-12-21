@@ -18,10 +18,37 @@ import com.ephs.overlay.BuildConfig
 import com.ephs.overlay.bridge.BridgeStatus
 import com.ephs.overlay.menu.MenuSize
 import com.ephs.overlay.menu.MenuTab
+import com.ephs.overlay.menu.ModMenuSettings
 import com.ephs.overlay.menu.ModMenuState
 import com.ephs.overlay.modules.SpeedPreset
 import com.ephs.overlay.utils.DeviceEnvironmentReport
 import kotlin.math.roundToInt
+
+private class MaxHeightScrollView(context: Context) : ScrollView(context) {
+    var maxHeightPx: Int = Int.MAX_VALUE
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+            }
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val boundedHeightSpec = if (maxHeightPx in 1 until Int.MAX_VALUE) {
+            val incomingMode = MeasureSpec.getMode(heightMeasureSpec)
+            val incomingSize = MeasureSpec.getSize(heightMeasureSpec)
+            val targetSize = if (incomingMode == MeasureSpec.UNSPECIFIED) {
+                maxHeightPx
+            } else {
+                minOf(incomingSize, maxHeightPx)
+            }
+            MeasureSpec.makeMeasureSpec(targetSize, MeasureSpec.AT_MOST)
+        } else {
+            heightMeasureSpec
+        }
+        super.onMeasure(widthMeasureSpec, boundedHeightSpec)
+    }
+}
 
 interface FloatingMenuCallbacks {
     fun onSelectTab(tab: MenuTab)
@@ -53,7 +80,7 @@ class FloatingMenuView(
 
     private val statusBadgeView: TextView
     private val tabButtons = mutableMapOf<MenuTab, Button>()
-    private val scrollView: ScrollView
+    private val scrollView: MaxHeightScrollView
     private val contentContainer: LinearLayout
     private val feedbackBanner: TextView
 
@@ -186,7 +213,7 @@ class FloatingMenuView(
         contentContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
-        scrollView = ScrollView(context).apply {
+        scrollView = MaxHeightScrollView(context).apply {
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(
@@ -406,18 +433,36 @@ class FloatingMenuView(
         }
     }
 
+    fun syncExternalSettings(settings: ModMenuSettings) {
+        bindingState = true
+        try {
+            alpha = settings.menuOpacity.coerceIn(0.45f, 1.0f)
+            scrollView.maxHeightPx = dp(settings.menuSize.maxHeightDp - 110).coerceAtLeast(dp(180))
+            bubbleVisibleSwitch.isChecked = settings.bubbleVisible
+            val pct = (settings.menuOpacity * 100f).roundToInt().coerceIn(45, 100)
+            opacityLabel.text = "Menu Opacity: $pct%"
+            if (!opacitySeekBar.isPressed) {
+                opacitySeekBar.progress = pct - 45
+            }
+            sizeButtons.forEach { (size, btn) ->
+                val selected = settings.menuSize == size
+                btn.setTextColor(Color.parseColor(if (selected) "#0B1220" else "#E2E8F0"))
+                btn.background = pillDrawable(
+                    bgHex = if (selected) "#38BDF8" else "#1E293B",
+                    cornerDp = 7
+                )
+            }
+        } finally {
+            bindingState = false
+        }
+    }
+
     fun render(state: ModMenuState) {
         bindingState = true
         try {
             // Apply opacity and size
             alpha = state.settings.menuOpacity.coerceIn(0.45f, 1.0f)
-            val maxScrollHeight = dp(state.settings.menuSize.maxHeightDp - 110).coerceAtLeast(dp(180))
-            scrollView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            scrollView.post {
-                if (scrollView.height > maxScrollHeight) {
-                    scrollView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, maxScrollHeight)
-                }
-            }
+            scrollView.maxHeightPx = dp(state.settings.menuSize.maxHeightDp - 110).coerceAtLeast(dp(180))
 
             // Status pill
             statusBadgeView.text = state.overlayState.serviceStatus.label
