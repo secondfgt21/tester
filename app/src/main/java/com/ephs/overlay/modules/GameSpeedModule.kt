@@ -22,17 +22,25 @@ enum class SpeedPreset(
 data class GameSpeedState(
     val initialized: Boolean = false,
     val available: Boolean = false,
+    val confirmationState: FeatureConfirmationState = FeatureConfirmationState.UNAVAILABLE,
     val activePreset: SpeedPreset? = null,
     val activeMultiplier: Float? = null,
+    val requestedMultiplier: Float? = null,
     val supportedMaxMultiplier: Float? = null,
     val statusMessage: String = "Not initialized"
 ) {
+    val isConfirmedActive: Boolean
+        get() = available &&
+            confirmationState == FeatureConfirmationState.CONFIRMED_ACTIVE &&
+            activeMultiplier != null &&
+            activeMultiplier > 1.01f
+
     val activeMultiplierDisplay: String
         get() = when {
             !available -> "Unavailable"
-            activeMultiplier == null -> "Not set"
+            activeMultiplier == null -> "Unconfirmed"
             abs(activeMultiplier - 1.0f) < 0.01f -> "1x (Normal)"
-            else -> String.format(Locale.US, "%.2gx", activeMultiplier)
+            else -> String.format(Locale.US, "%.2gx (Confirmed)", activeMultiplier)
         }
 }
 
@@ -55,6 +63,14 @@ class GameSpeedModule(
         }
     }
 
+    fun syncFromRemote(): TargetCompatibilityReport {
+        synchronized(lock) {
+            val report = targetBridge.queryLiveState()
+            applyCompatibilityReport(report)
+            return report
+        }
+    }
+
     fun applyCompatibilityReport(report: TargetCompatibilityReport) {
         synchronized(lock) {
             val available = report.supportsGameSpeed
@@ -62,8 +78,10 @@ class GameSpeedModule(
                 _state.value = GameSpeedState(
                     initialized = true,
                     available = false,
+                    confirmationState = FeatureConfirmationState.UNAVAILABLE,
                     activePreset = null,
                     activeMultiplier = null,
+                    requestedMultiplier = null,
                     supportedMaxMultiplier = null,
                     statusMessage = "Unavailable: ${report.statusDetail}"
                 )
@@ -72,22 +90,29 @@ class GameSpeedModule(
 
             val maxMult = (report.supportedMaxSpeedMultiplier ?: targetBridge.getMaxStableSpeedMultiplier())
                 ?.takeIf { it.isFinite() && it >= 1.0f }
-            val currentMult = report.currentSpeedMultiplier
+            val confirmedMult = report.currentSpeedMultiplier
                 ?.takeIf { it.isFinite() && it >= 1.0f }
                 ?: _state.value.activeMultiplier
                 ?: 1.0f
-            val matchedPreset = matchPresetForMultiplier(currentMult, maxMult)
+            val matchedPreset = matchPresetForMultiplier(confirmedMult, maxMult)
+            val isElevated = confirmedMult > 1.01f
 
             _state.value = GameSpeedState(
                 initialized = true,
                 available = true,
-                activePreset = matchedPreset,
-                activeMultiplier = currentMult,
-                supportedMaxMultiplier = maxMult,
-                statusMessage = if (abs(currentMult - 1.0f) < 0.01f) {
-                    "Ready (1x Normal)"
+                confirmationState = if (isElevated) {
+                    FeatureConfirmationState.CONFIRMED_ACTIVE
                 } else {
-                    "Active: ${String.format(Locale.US, "%.2gx", currentMult)}"
+                    FeatureConfirmationState.READY
+                },
+                activePreset = matchedPreset,
+                activeMultiplier = confirmedMult,
+                requestedMultiplier = null,
+                supportedMaxMultiplier = maxMult,
+                statusMessage = if (!isElevated) {
+                    "Ready (Confirmed 1x Normal)"
+                } else {
+                    "Confirmed: ${String.format(Locale.US, "%.2gx", confirmedMult)}"
                 }
             )
         }
@@ -104,8 +129,8 @@ class GameSpeedModule(
                 return ModuleActionResult.Unavailable(report.statusDetail)
             }
 
-            if (_state.value.activePreset == preset && _state.value.activeMultiplier != null) {
-                return ModuleActionResult.Applied("Already at ${preset.label}")
+            if (preset == SpeedPreset.NORMAL_1X) {
+                return resetToNormal()
             }
 
             val resolvedMultiplier: Float = if (preset == SpeedPreset.MAXIMUM) {
@@ -124,29 +149,51 @@ class GameSpeedModule(
                 preset.fixedMultiplier ?: 1.0f
             }
 
-            val result = if (preset == SpeedPreset.NORMAL_1X) {
-                targetBridge.resetGameSpeed()
-            } else {
-                targetBridge.setGameSpeed(resolvedMultiplier)
+            if (_state.value.activePreset == preset &&
+                _state.value.activeMultiplier != null &&
+                abs((_state.value.activeMultiplier ?: 0f) - resolvedMultiplier) < 0.01f
+            ) {
+                return ModuleActionResult.Applied("Already confirmed at ${preset.label}")
             }
 
-            return when (result) {
+            _state.value = _state.value.copy(
+                confirmationState = FeatureConfirmationState.PENDING,
+                requestedMultiplier = resolvedMultiplier,
+                statusMessage = "Requesting ${preset.label}..."
+            )
+
+            return when (val result = targetBridge.setGameSpeed(resolvedMultiplier)) {
                 is BridgeOperationResult.Success -> {
                     val confirmedMult = result.actualSpeedMultiplier
                         ?.takeIf { it.isFinite() && it >= 1.0f }
-                        ?: resolvedMultiplier
+                    if (confirmedMult == null) {
+                        val reason = "Target did not confirm applied speed multiplier"
+                        _state.value = _state.value.copy(
+                            confirmationState = FeatureConfirmationState.ERROR,
+                            requestedMultiplier = null,
+                            statusMessage = "Unconfirmed: $reason"
+                        )
+                        return ModuleActionResult.Failed(reason)
+                    }
                     val maxMult = (result.verifiedMaxSpeedMultiplier ?: targetBridge.getMaxStableSpeedMultiplier())
                         ?.takeIf { it.isFinite() && it >= 1.0f }
                     val confirmedPreset = matchPresetForMultiplier(confirmedMult, maxMult) ?: preset
+                    val isElevated = confirmedMult > 1.01f
                     _state.value = _state.value.copy(
                         available = true,
+                        confirmationState = if (isElevated) {
+                            FeatureConfirmationState.CONFIRMED_ACTIVE
+                        } else {
+                            FeatureConfirmationState.READY
+                        },
                         activePreset = confirmedPreset,
                         activeMultiplier = confirmedMult,
+                        requestedMultiplier = null,
                         supportedMaxMultiplier = maxMult,
-                        statusMessage = if (abs(confirmedMult - 1.0f) < 0.01f) {
-                            "Normal speed restored (1x)"
+                        statusMessage = if (!isElevated) {
+                            "Confirmed 1x Normal"
                         } else {
-                            "Active: ${confirmedPreset.label} (${String.format(Locale.US, "%.2gx", confirmedMult)})"
+                            "Confirmed: ${confirmedPreset.label} (${String.format(Locale.US, "%.2gx", confirmedMult)})"
                         }
                     )
                     ModuleActionResult.Applied(result.detail)
@@ -154,14 +201,81 @@ class GameSpeedModule(
                 is BridgeOperationResult.Unavailable -> {
                     _state.value = _state.value.copy(
                         available = false,
+                        confirmationState = FeatureConfirmationState.UNAVAILABLE,
                         activePreset = null,
                         activeMultiplier = null,
+                        requestedMultiplier = null,
                         statusMessage = "Unavailable: ${result.reason}"
                     )
                     ModuleActionResult.Unavailable(result.reason)
                 }
                 is BridgeOperationResult.Error -> {
                     _state.value = _state.value.copy(
+                        confirmationState = FeatureConfirmationState.ERROR,
+                        requestedMultiplier = null,
+                        statusMessage = "Error: ${result.reason}"
+                    )
+                    ModuleActionResult.Failed(result.reason)
+                }
+            }
+        }
+    }
+
+    fun resetToNormal(): ModuleActionResult {
+        synchronized(lock) {
+            if (!_state.value.initialized) {
+                initialize()
+            }
+            val report = targetBridge.inspectCompatibility()
+            if (!report.supportsGameSpeed) {
+                applyCompatibilityReport(report)
+                return ModuleActionResult.Unavailable(report.statusDetail)
+            }
+
+            _state.value = _state.value.copy(
+                confirmationState = FeatureConfirmationState.PENDING,
+                requestedMultiplier = 1.0f,
+                statusMessage = "Restoring 1x normal speed..."
+            )
+
+            return when (val result = targetBridge.resetGameSpeed()) {
+                is BridgeOperationResult.Success -> {
+                    val confirmedMult = result.actualSpeedMultiplier
+                        ?.takeIf { it.isFinite() && it >= 1.0f } ?: 1.0f
+                    val maxMult = (result.verifiedMaxSpeedMultiplier ?: targetBridge.getMaxStableSpeedMultiplier())
+                        ?.takeIf { it.isFinite() && it >= 1.0f }
+                    val isElevated = confirmedMult > 1.01f
+                    _state.value = _state.value.copy(
+                        available = true,
+                        confirmationState = if (isElevated) {
+                            FeatureConfirmationState.CONFIRMED_ACTIVE
+                        } else {
+                            FeatureConfirmationState.READY
+                        },
+                        activePreset = matchPresetForMultiplier(confirmedMult, maxMult)
+                            ?: SpeedPreset.NORMAL_1X,
+                        activeMultiplier = confirmedMult,
+                        requestedMultiplier = null,
+                        supportedMaxMultiplier = maxMult,
+                        statusMessage = "Normal speed restored (${String.format(Locale.US, "%.2gx", confirmedMult)})"
+                    )
+                    ModuleActionResult.Applied(result.detail)
+                }
+                is BridgeOperationResult.Unavailable -> {
+                    _state.value = _state.value.copy(
+                        available = false,
+                        confirmationState = FeatureConfirmationState.UNAVAILABLE,
+                        activePreset = null,
+                        activeMultiplier = null,
+                        requestedMultiplier = null,
+                        statusMessage = "Unavailable: ${result.reason}"
+                    )
+                    ModuleActionResult.Unavailable(result.reason)
+                }
+                is BridgeOperationResult.Error -> {
+                    _state.value = _state.value.copy(
+                        confirmationState = FeatureConfirmationState.ERROR,
+                        requestedMultiplier = null,
                         statusMessage = "Error: ${result.reason}"
                     )
                     ModuleActionResult.Failed(result.reason)
@@ -179,8 +293,10 @@ class GameSpeedModule(
             _state.value = GameSpeedState(
                 initialized = false,
                 available = false,
+                confirmationState = FeatureConfirmationState.UNAVAILABLE,
                 activePreset = null,
                 activeMultiplier = null,
+                requestedMultiplier = null,
                 supportedMaxMultiplier = null,
                 statusMessage = "Stopped"
             )

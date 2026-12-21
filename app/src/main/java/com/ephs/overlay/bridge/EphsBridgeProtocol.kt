@@ -15,6 +15,7 @@ object EphsBridgeProtocol {
     const val MSG_SET_GAME_SPEED = 3
     const val MSG_RESET_GAME_SPEED = 4
     const val MSG_QUERY_STATE = 5
+    const val MSG_TEST_ONE_HIT_DAMAGE = 6
 
     // Game -> Client responses
     const val MSG_HELLO_ACK = 101
@@ -30,6 +31,9 @@ object EphsBridgeProtocol {
     const val KEY_SUPPORTS_GAME_SPEED = "supports_game_speed"
     const val KEY_MAX_STABLE_SPEED = "max_stable_speed"
     const val KEY_ENABLED = "enabled"
+    const val KEY_DAMAGE_MODE = "damage_mode"
+    const val KEY_DAMAGE_VALUE = "damage_value"
+    const val KEY_TARGET_SCOPE = "target_scope"
     const val KEY_SPEED_MULTIPLIER = "speed_multiplier"
     const val KEY_CURRENT_ONE_HIT = "current_one_hit"
     const val KEY_CURRENT_SPEED = "current_speed"

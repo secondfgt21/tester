@@ -20,6 +20,8 @@ import com.ephs.overlay.menu.MenuSize
 import com.ephs.overlay.menu.MenuTab
 import com.ephs.overlay.menu.ModMenuSettings
 import com.ephs.overlay.menu.ModMenuState
+import com.ephs.overlay.modules.DamageMode
+import com.ephs.overlay.modules.FeatureConfirmationState
 import com.ephs.overlay.modules.SpeedPreset
 import com.ephs.overlay.utils.DeviceEnvironmentReport
 import kotlin.math.roundToInt
@@ -57,12 +59,17 @@ interface FloatingMenuCallbacks {
     fun onLaunchTargetGame()
     fun onRefreshCompatibility()
     fun onToggleOneHitDamage(enabled: Boolean)
+    fun onSelectDamageMode(mode: DamageMode)
+    fun onTestOneHitDamage()
     fun onSelectSpeedPreset(preset: SpeedPreset)
+    fun onResetGameSpeed()
+    fun onSyncLiveState()
     fun onToggleBubbleVisible(visible: Boolean)
     fun onChangeMenuOpacity(opacity: Float)
     fun onSelectMenuSize(size: MenuSize)
     fun onResetBubblePosition()
     fun onRestartOverlayService()
+    fun onOpenDiagnostics()
 }
 
 @SuppressLint("ViewConstructor")
@@ -94,13 +101,18 @@ class FloatingMenuView(
     // MODIFICATIONS views
     private val modsSection: LinearLayout
     private val oneHitBadge: TextView
+    private val oneHitConfigLabel: TextView
     private val oneHitDetail: TextView
     @SuppressLint("UseSwitchCompatOrMaterialCode")
     private val oneHitSwitch: Switch
+    private val damageModeButtons = mutableMapOf<DamageMode, Button>()
+    private val oneHitSelfTestBtn: Button
     private val speedBadge: TextView
     private val speedActiveLabel: TextView
     private val speedDetail: TextView
     private val speedPresetButtons = mutableMapOf<SpeedPreset, Button>()
+    private val speedResetBtn: Button
+    private val speedSyncBtn: Button
 
     // SETTINGS views
     private val settingsSection: LinearLayout
@@ -266,6 +278,11 @@ class FloatingMenuView(
         modsSection = sectionContainer()
 
         oneHitBadge = badgeText("UNAVAILABLE")
+        oneHitConfigLabel = TextView(context).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(4), 0, dp(4))
+        }
         oneHitDetail = bodyText()
         oneHitSwitch = Switch(context).apply {
             text = "Enable One Hit Damage"
@@ -277,11 +294,43 @@ class FloatingMenuView(
                 }
             }
         }
+        val damageModeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        DamageMode.entries.forEach { mode ->
+            val btn = Button(context).apply {
+                text = mode.label
+                isAllCaps = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(3), dp(6), dp(3), dp(6))
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = if (mode != DamageMode.entries.last()) dp(3) else 0
+                }
+                setOnClickListener { callbacks.onSelectDamageMode(mode) }
+            }
+            damageModeButtons[mode] = btn
+            damageModeRow.addView(btn)
+        }
+        oneHitSelfTestBtn = primaryButton("Test Damage Hook", "#334155") {
+            callbacks.onTestOneHitDamage()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
+        }
         modsSection.addView(
             featureCard(
                 title = "One Hit Damage",
                 badge = oneHitBadge,
-                views = listOf(oneHitSwitch, oneHitDetail)
+                views = listOf(oneHitSwitch, oneHitConfigLabel, damageModeRow, oneHitSelfTestBtn, oneHitDetail)
             )
         )
 
@@ -319,11 +368,33 @@ class FloatingMenuView(
             speedPresetButtons[preset] = btn
             presetRow.addView(btn)
         }
+
+        val speedActionRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        speedResetBtn = primaryButton("Reset to 1x", "#334155") {
+            callbacks.onResetGameSpeed()
+        }.apply {
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        speedSyncBtn = primaryButton("Sync Speed", "#1E293B") {
+            callbacks.onSyncLiveState()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        }
+        speedActionRow.addView(speedResetBtn)
+        speedActionRow.addView(speedSyncBtn)
+
         modsSection.addView(
             featureCard(
                 title = "Game Speed",
                 badge = speedBadge,
-                views = listOf(speedActiveLabel, presetRow, speedDetail)
+                views = listOf(speedActiveLabel, presetRow, speedActionRow, speedDetail)
             )
         )
 
@@ -416,7 +487,14 @@ class FloatingMenuView(
         // --- INFO SECTION ---
         infoSection = sectionContainer()
         infoBody = bodyText()
-        infoSection.addView(cardBlock("BUILD & COMPATIBILITY", listOf(infoBody)))
+        val openDiagnosticsBtn = primaryButton("Open Target Bridge Diagnostics", "#1E293B") {
+            callbacks.onOpenDiagnostics()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        infoSection.addView(cardBlock("BUILD & COMPATIBILITY", listOf(infoBody, openDiagnosticsBtn)))
 
         contentContainer.addView(homeSection)
         contentContainer.addView(modsSection)
@@ -498,43 +576,50 @@ class FloatingMenuView(
 
             // MODS - One Hit Damage
             val ohd = state.oneHitDamage
-            oneHitBadge.text = when {
-                !ohd.available -> "UNAVAILABLE"
-                ohd.enabled -> "ON"
-                else -> "OFF"
-            }
+            oneHitBadge.text = ohd.confirmationState.badgeLabel
             oneHitBadge.background = pillDrawable(
-                when {
-                    !ohd.available -> "#7F1D1D"
-                    ohd.enabled -> "#166534"
-                    else -> "#334155"
+                when (ohd.confirmationState) {
+                    FeatureConfirmationState.CONFIRMED_ACTIVE -> "#166534"
+                    FeatureConfirmationState.READY -> "#334155"
+                    FeatureConfirmationState.PENDING -> "#92400E"
+                    FeatureConfirmationState.UNAVAILABLE, FeatureConfirmationState.ERROR -> "#7F1D1D"
                 },
                 cornerDp = 6
             )
             oneHitSwitch.isEnabled = ohd.available
-            oneHitSwitch.isChecked = ohd.available && ohd.enabled
-            oneHitDetail.text = if (ohd.available) {
-                ohd.statusMessage
-            } else {
-                "${ohd.statusMessage}\n${compat.requiredTestInterface}"
+            oneHitSwitch.isChecked = ohd.isConfirmedActive
+            oneHitConfigLabel.text = "Test Profile: ${ohd.config.summaryLabel}"
+            damageModeButtons.forEach { (mode, btn) ->
+                val selected = ohd.config.mode == mode
+                btn.setTextColor(Color.parseColor(if (selected) "#0B1220" else "#E2E8F0"))
+                btn.background = pillDrawable(
+                    bgHex = if (selected) "#38BDF8" else "#1E293B",
+                    cornerDp = 6
+                )
+            }
+            oneHitSelfTestBtn.isEnabled = ohd.available
+            oneHitSelfTestBtn.alpha = if (ohd.available) 1.0f else 0.45f
+            oneHitDetail.text = buildString {
+                append(ohd.statusMessage)
+                ohd.lastSelfTestSummary?.let { append("\n$it") }
+                if (!ohd.available) {
+                    append("\n${compat.requiredTestInterface}")
+                }
             }
 
             // MODS - Game Speed
             val spd = state.gameSpeed
-            speedBadge.text = when {
-                !spd.available -> "UNAVAILABLE"
-                spd.activePreset != null && spd.activePreset != SpeedPreset.NORMAL_1X -> "ACTIVE"
-                else -> "READY"
-            }
+            speedBadge.text = spd.confirmationState.badgeLabel
             speedBadge.background = pillDrawable(
-                when {
-                    !spd.available -> "#7F1D1D"
-                    spd.activePreset != null && spd.activePreset != SpeedPreset.NORMAL_1X -> "#166534"
-                    else -> "#334155"
+                when (spd.confirmationState) {
+                    FeatureConfirmationState.CONFIRMED_ACTIVE -> "#166534"
+                    FeatureConfirmationState.READY -> "#334155"
+                    FeatureConfirmationState.PENDING -> "#92400E"
+                    FeatureConfirmationState.UNAVAILABLE, FeatureConfirmationState.ERROR -> "#7F1D1D"
                 },
                 cornerDp = 6
             )
-            speedActiveLabel.text = "Active Multiplier: ${spd.activeMultiplierDisplay}"
+            speedActiveLabel.text = "Confirmed Speed: ${spd.activeMultiplierDisplay}"
             speedPresetButtons.forEach { (preset, btn) ->
                 val selected = spd.available && spd.activePreset == preset
                 val enabled = spd.available && (preset != SpeedPreset.MAXIMUM || spd.supportedMaxMultiplier != null)
@@ -547,12 +632,16 @@ class FloatingMenuView(
                     cornerDp = 7
                 )
             }
+            speedResetBtn.isEnabled = spd.available
+            speedResetBtn.alpha = if (spd.available) 1.0f else 0.45f
+            speedSyncBtn.isEnabled = spd.available
+            speedSyncBtn.alpha = if (spd.available) 1.0f else 0.45f
             speedDetail.text = if (spd.available) {
                 val maxInfo = spd.supportedMaxMultiplier?.let { "Verified Max: ${it}x" }
                     ?: "Verified Max: Not reported by test build"
                 "${spd.statusMessage}\n$maxInfo"
             } else {
-                "${spd.statusMessage}\nMax speed is not hardcoded without an authorized test build."
+                "${spd.statusMessage}\nMax speed is never hardcoded without an authorized test build."
             }
 
             // SETTINGS

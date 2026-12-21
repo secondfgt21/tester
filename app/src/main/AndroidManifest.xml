@@ -40,6 +40,12 @@
             android:label="@string/settings_title"
             android:parentActivityName=".ui.MainActivity" />
 
+        <activity
+            android:name=".ui.DiagnosticsActivity"
+            android:exported="false"
+            android:label="@string/diagnostics_title"
+            android:parentActivityName=".ui.MainActivity" />
+
         <service
             android:name=".overlay.OverlayService"
             android:exported="false"

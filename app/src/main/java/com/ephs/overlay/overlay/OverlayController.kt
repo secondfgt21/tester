@@ -154,6 +154,36 @@ class OverlayController(
                     }
                 }
 
+                override fun onSelectDamageMode(mode: com.ephs.overlay.modules.DamageMode) {
+                    serviceScope.launch {
+                        val current = registry.oneHitState.value.config
+                        val nextConfig = current.copy(mode = mode, customValue = mode.defaultValue)
+                        val result = withContext(Dispatchers.IO) {
+                            registry.updateOneHitConfig(nextConfig)
+                        }
+                        when (result) {
+                            is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
+                            is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
+                            is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                        }
+                        renderCurrentState()
+                    }
+                }
+
+                override fun onTestOneHitDamage() {
+                    serviceScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            registry.runOneHitSelfTest()
+                        }
+                        when (result) {
+                            is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
+                            is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
+                            is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                        }
+                        renderCurrentState()
+                    }
+                }
+
                 override fun onSelectSpeedPreset(preset: SpeedPreset) {
                     serviceScope.launch {
                         val result = withContext(Dispatchers.IO) {
@@ -164,6 +194,28 @@ class OverlayController(
                             is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
                             is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
                         }
+                        renderCurrentState()
+                    }
+                }
+
+                override fun onResetGameSpeed() {
+                    serviceScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            registry.resetGameSpeed()
+                        }
+                        when (result) {
+                            is ModuleActionResult.Applied -> menuView?.showFeedback(result.message)
+                            is ModuleActionResult.Unavailable -> menuView?.showFeedback(result.reason)
+                            is ModuleActionResult.Failed -> menuView?.showFeedback("Error: ${result.reason}")
+                        }
+                        renderCurrentState()
+                    }
+                }
+
+                override fun onSyncLiveState() {
+                    serviceScope.launch {
+                        withContext(Dispatchers.IO) { registry.syncLiveState() }
+                        menuView?.showFeedback("Synchronized live state with bridge.")
                         renderCurrentState()
                     }
                 }
@@ -200,6 +252,14 @@ class OverlayController(
 
                 override fun onRestartOverlayService() {
                     onRequestRestart()
+                }
+
+                override fun onOpenDiagnostics() {
+                    val intent = Intent(context, com.ephs.overlay.ui.DiagnosticsActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { menuView?.showFeedback("Unable to open diagnostics: ${it.message}") }
                 }
             }
         ).apply {

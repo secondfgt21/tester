@@ -32,7 +32,8 @@ object GameCompatibility {
         "com.oopsie.croco.challenge.leisure.battle.game.action.EPHS_TEST_BRIDGE"
 
     const val REQUIRED_INTERFACE_SPEC =
-        "Requires an authorized offline/test build of Oopsie Croco exposing an exported " +
-            "Messenger IPC service ($AUTHORIZED_BRIDGE_ACTION, protocol v${EphsBridgeProtocol.PROTOCOL_VERSION}). " +
-            "Drop-in developer SDK files are provided under test-bridge-sdk/ in this repository."
+        "The retail Oopsie Croco APK does not expose an authorized bridge service " +
+            "($AUTHORIZED_BRIDGE_ACTION). Android sandboxing prevents a separate non-root app " +
+            "from reading or modifying another app's process memory; without an official game-side " +
+            "interface, One Hit Damage and Game Speed remain UNAVAILABLE."
 }

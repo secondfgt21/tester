@@ -244,7 +244,10 @@ class MainActivity : AppCompatActivity() {
         // Module compatibility card
         val modText = bodyText()
         moduleSummaryView = modText
-        root.addView(card("GAME MODIFICATION MODULES", listOf(modText)))
+        val diagnosticsBtn = actionButton("Target Bridge Diagnostics", "#1E293B") {
+            startActivity(Intent(this, DiagnosticsActivity::class.java))
+        }
+        root.addView(card("GAME MODIFICATION MODULES", listOf(modText, diagnosticsBtn)))
 
         scroll.addView(root)
         return scroll

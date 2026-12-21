@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">EPHS Mod Menu</string>
     <string name="settings_title">EPHS Settings</string>
+    <string name="diagnostics_title">Bridge Diagnostics</string>
 </resources>

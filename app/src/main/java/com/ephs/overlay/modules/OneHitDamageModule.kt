@@ -1,6 +1,8 @@
 package com.ephs.overlay.modules
 
+import com.ephs.overlay.bridge.BridgeEventLog
 import com.ephs.overlay.bridge.BridgeOperationResult
+import com.ephs.overlay.bridge.EventSeverity
 import com.ephs.overlay.bridge.TargetBridge
 import com.ephs.overlay.bridge.TargetCompatibilityReport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,18 +13,22 @@ data class OneHitDamageState(
     val initialized: Boolean = false,
     val available: Boolean = false,
     val enabled: Boolean = false,
+    val confirmationState: FeatureConfirmationState = FeatureConfirmationState.UNAVAILABLE,
+    val config: OneHitDamageConfig = OneHitDamageConfig(),
+    val lastSelfTestSummary: String? = null,
     val statusMessage: String = "Not initialized"
-)
-
-sealed class ModuleActionResult {
-    data class Applied(val message: String) : ModuleActionResult()
-    data class Unavailable(val reason: String) : ModuleActionResult()
-    data class Failed(val reason: String) : ModuleActionResult()
+) {
+    val isConfirmedActive: Boolean
+        get() = available && enabled && confirmationState == FeatureConfirmationState.CONFIRMED_ACTIVE
 }
 
 class OneHitDamageModule(
     private val targetBridge: TargetBridge
 ) {
+    companion object {
+        private const val TAG = "OneHitDamageModule"
+    }
+
     private val lock = Any()
     private val _state = MutableStateFlow(OneHitDamageState())
     val state: StateFlow<OneHitDamageState> = _state.asStateFlow()
@@ -41,18 +47,83 @@ class OneHitDamageModule(
 
     fun applyCompatibilityReport(report: TargetCompatibilityReport) {
         synchronized(lock) {
+            val current = _state.value
             val available = report.supportsOneHitDamage
-            val remoteEnabled = if (available) report.currentOneHitEnabled else false
-            _state.value = OneHitDamageState(
+            val confirmedEnabled = available && report.currentOneHitEnabled
+            val confirmation = when {
+                !available -> FeatureConfirmationState.UNAVAILABLE
+                confirmedEnabled -> FeatureConfirmationState.CONFIRMED_ACTIVE
+                else -> FeatureConfirmationState.READY
+            }
+            _state.value = current.copy(
                 initialized = true,
                 available = available,
-                enabled = remoteEnabled,
-                statusMessage = when {
-                    !available -> "Unavailable: ${report.statusDetail}"
-                    remoteEnabled -> "Active (One Hit Damage ON)"
-                    else -> "Ready (OFF)"
+                enabled = confirmedEnabled,
+                confirmationState = confirmation,
+                statusMessage = when (confirmation) {
+                    FeatureConfirmationState.UNAVAILABLE -> "Unavailable: ${report.statusDetail}"
+                    FeatureConfirmationState.CONFIRMED_ACTIVE ->
+                        "Confirmed ON — ${current.config.summaryLabel}"
+                    else -> "Ready (OFF) — ${current.config.summaryLabel}"
                 }
             )
+        }
+    }
+
+    fun updateConfig(newConfig: OneHitDamageConfig): ModuleActionResult {
+        synchronized(lock) {
+            val current = _state.value
+            _state.value = current.copy(config = newConfig)
+            BridgeEventLog.record(EventSeverity.INFO, TAG, "Config updated: ${newConfig.summaryLabel}")
+            if (current.isConfirmedActive) {
+                return setEnabled(true)
+            }
+            return ModuleActionResult.Applied("Damage config set to ${newConfig.summaryLabel}")
+        }
+    }
+
+    fun runSelfTest(): ModuleActionResult {
+        synchronized(lock) {
+            if (!_state.value.initialized) {
+                initialize()
+            }
+            val current = _state.value
+            val report = targetBridge.inspectCompatibility()
+            if (!report.supportsOneHitDamage) {
+                val msg = "Self-test unavailable: ${report.statusDetail}"
+                _state.value = current.copy(
+                    available = false,
+                    enabled = false,
+                    confirmationState = FeatureConfirmationState.UNAVAILABLE,
+                    lastSelfTestSummary = msg,
+                    statusMessage = "Unavailable: ${report.statusDetail}"
+                )
+                return ModuleActionResult.Unavailable(report.statusDetail)
+            }
+
+            return when (val result = targetBridge.testOneHitDamage(current.config)) {
+                is BridgeOperationResult.Success -> {
+                    val summary = "Self-test confirmed: ${result.detail}"
+                    _state.value = _state.value.copy(lastSelfTestSummary = summary)
+                    ModuleActionResult.Applied(summary)
+                }
+                is BridgeOperationResult.Unavailable -> {
+                    val summary = "Self-test unavailable: ${result.reason}"
+                    _state.value = _state.value.copy(
+                        available = false,
+                        enabled = false,
+                        confirmationState = FeatureConfirmationState.UNAVAILABLE,
+                        lastSelfTestSummary = summary,
+                        statusMessage = "Unavailable: ${result.reason}"
+                    )
+                    ModuleActionResult.Unavailable(result.reason)
+                }
+                is BridgeOperationResult.Error -> {
+                    val summary = "Self-test failed: ${result.reason}"
+                    _state.value = _state.value.copy(lastSelfTestSummary = summary)
+                    ModuleActionResult.Failed(result.reason)
+                }
+            }
         }
     }
 
@@ -61,23 +132,48 @@ class OneHitDamageModule(
             if (!_state.value.initialized) {
                 initialize()
             }
+            val current = _state.value
             val report = targetBridge.inspectCompatibility()
             if (!report.supportsOneHitDamage) {
-                _state.value = _state.value.copy(
+                _state.value = current.copy(
                     available = false,
                     enabled = false,
+                    confirmationState = FeatureConfirmationState.UNAVAILABLE,
                     statusMessage = "Unavailable: ${report.statusDetail}"
                 )
                 return ModuleActionResult.Unavailable(report.statusDetail)
             }
 
-            return when (val result = targetBridge.setOneHitDamage(enable)) {
+            _state.value = current.copy(
+                confirmationState = FeatureConfirmationState.PENDING,
+                statusMessage = if (enable) "Waiting for bridge confirmation..." else "Disabling..."
+            )
+
+            return when (val result = targetBridge.setOneHitDamage(enable, current.config)) {
                 is BridgeOperationResult.Success -> {
-                    val confirmed = result.actualOneHitEnabled ?: enable
+                    val confirmed = result.actualOneHitEnabled
+                    if (confirmed == null) {
+                        val reason = "Target did not confirm One Hit Damage state"
+                        _state.value = _state.value.copy(
+                            enabled = false,
+                            confirmationState = FeatureConfirmationState.ERROR,
+                            statusMessage = "Unconfirmed: $reason"
+                        )
+                        return ModuleActionResult.Failed(reason)
+                    }
                     _state.value = _state.value.copy(
                         available = true,
                         enabled = confirmed,
-                        statusMessage = if (confirmed) "Active (${result.detail})" else "Ready (OFF)"
+                        confirmationState = if (confirmed) {
+                            FeatureConfirmationState.CONFIRMED_ACTIVE
+                        } else {
+                            FeatureConfirmationState.READY
+                        },
+                        statusMessage = if (confirmed) {
+                            "Confirmed ON (${result.detail})"
+                        } else {
+                            "Ready (OFF)"
+                        }
                     )
                     ModuleActionResult.Applied(result.detail)
                 }
@@ -85,12 +181,15 @@ class OneHitDamageModule(
                     _state.value = _state.value.copy(
                         available = false,
                         enabled = false,
+                        confirmationState = FeatureConfirmationState.UNAVAILABLE,
                         statusMessage = "Unavailable: ${result.reason}"
                     )
                     ModuleActionResult.Unavailable(result.reason)
                 }
                 is BridgeOperationResult.Error -> {
                     _state.value = _state.value.copy(
+                        enabled = false,
+                        confirmationState = FeatureConfirmationState.ERROR,
                         statusMessage = "Error: ${result.reason}"
                     )
                     ModuleActionResult.Failed(result.reason)
@@ -102,13 +201,14 @@ class OneHitDamageModule(
     fun shutdown() {
         synchronized(lock) {
             val current = _state.value
-            if (current.enabled && current.available) {
-                runCatching { targetBridge.setOneHitDamage(false) }
+            if (current.isConfirmedActive) {
+                runCatching { targetBridge.setOneHitDamage(false, current.config) }
             }
-            _state.value = OneHitDamageState(
+            _state.value = current.copy(
                 initialized = false,
                 available = false,
                 enabled = false,
+                confirmationState = FeatureConfirmationState.UNAVAILABLE,
                 statusMessage = "Stopped"
             )
         }
